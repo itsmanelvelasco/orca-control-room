@@ -71,24 +71,30 @@ export type AgentStatusEvent = {
 }
 
 export function agentFromEvent(e: AgentStatusEvent): Agent {
-  const raw = e as unknown as JsonRecord
+  // Read leniently, like the CLI parsers: the type says what Orca sends today, not what arrives.
+  const raw: JsonRecord = isRecord(e) ? (e as unknown as JsonRecord) : {}
+  const main = isRecord(raw.mainAgent) ? raw.mainAgent : {}
   // The API has no reason field today; if a newer Orca adds one, a trust reason is read here.
   const reason = str(raw.reason) ?? str(raw.blockedReason)
+  const paneKey = str(raw.paneKey) ?? ''
   return {
-    key: e.paneKey,
-    paneKey: e.paneKey,
-    terminalId: e.terminalId ?? null,
-    workspaceId: e.workspaceId,
-    title: e.title ?? null,
+    key: paneKey,
+    paneKey,
+    terminalId: str(raw.terminalId) || null,
+    workspaceId: strOrNull(raw.workspaceId),
+    title: strOrNull(raw.title),
     agentKind: null,
-    state: oneOf(e.state, AGENT_STATES, 'working'),
-    stateStartedAt: e.mainAgent?.stateStartedAt ?? e.receivedAt,
+    state: oneOf(raw.state, AGENT_STATES, 'working'),
+    stateStartedAt: numOrNull(main.stateStartedAt) ?? numOrNull(raw.receivedAt),
     taskTitle: null,
     trustPrompt: reason !== undefined && TRUST_REASONS.includes(reason),
     waitMessage: null,
     source: 'agent.status.changed'
   }
 }
+
+/** True when an `agent.status.changed` payload names its pane: without one it cannot be keyed or merged. */
+export const isAgentEvent = (e: unknown): e is AgentStatusEvent => isRecord(e) && typeof e.paneKey === 'string' && e.paneKey !== ''
 
 // ---------- worktree ps ----------
 
