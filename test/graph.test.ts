@@ -148,7 +148,7 @@ test('R8: building and drawing the graph for 60 bots and 240 pieces: median unde
 })
 
 test('helpers: initials, wire paths', () => {
-  assert.equal(initialOf('outcompet'), 'O')
+  assert.equal(initialOf('orbit'), 'O')
   assert.equal(initialOf('  42 bots'), '4')
   assert.equal(initialOf('***'), '?')
   assert.equal(initialOf('ñandú'), 'Ñ')

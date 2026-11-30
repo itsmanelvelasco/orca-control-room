@@ -59,13 +59,13 @@ test('windows: existing APPDATA (any case) is kept', () => {
 })
 
 test('windows: no USERPROFILE falls back to homedir', () => {
-  const env = buildCliEnv({ platform: 'win32', env: {}, homedir: 'C:\\Users\\sam' })
-  assert.equal(env.APPDATA, 'C:\\Users\\sam\\AppData\\Roaming')
-  assert.equal(env.LOCALAPPDATA, 'C:\\Users\\sam\\AppData\\Local')
+  const env = buildCliEnv({ platform: 'win32', env: {}, homedir: 'C:\\Users\\alex' })
+  assert.equal(env.APPDATA, 'C:\\Users\\alex\\AppData\\Roaming')
+  assert.equal(env.LOCALAPPDATA, 'C:\\Users\\alex\\AppData\\Local')
 })
 
 test('linux: HOME added when missing', () => {
-  assert.equal(buildCliEnv({ platform: 'linux', env: { PATH: '/usr/bin' }, homedir: '/home/sam' }).HOME, '/home/sam')
+  assert.equal(buildCliEnv({ platform: 'linux', env: { PATH: '/usr/bin' }, homedir: '/home/alex' }).HOME, '/home/alex')
 })
 
 test('order: setting, app, OS default, PATH', () => {
