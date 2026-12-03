@@ -1,6 +1,6 @@
 // @ts-check
 // Funnel slice 4: the glue of the Funnel graph panel. Asks the worker for the graph every second
-// while the page is visible (the worker reads when one is due, about every 20 s, and answers null
+// while the page is visible (the worker reads when one is due, about every 30 s, and answers null
 // when nothing changed), asks for the bot pictures once a minute, draws with draw.js, and turns a
 // press into a request. A press only opens or focuses (R6): nothing is written. No network, no
 // files, no Node: only `orca.plugin.request` to the plugin's own worker, and the browser for a PR.
@@ -11,6 +11,8 @@ const $ = (/** @type {string} */ id) => /** @type {HTMLElement} */ (document.get
 
 const TICK_MS = 1_000
 const PICTURES_MS = 60_000
+/** How often a visible page tells the worker it is open; the worker reads the CLI only then (src/watch.ts ALIVE_MS). */
+const ALIVE_MS = 5_000
 
 /** @type {any} */
 let snap = null
@@ -168,3 +170,18 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) void ask()
 })
 void ask()
+
+// The worker reads the CLI only while a panel says it is open: hidden or closed, this page costs no call.
+let aliveAt = -Infinity
+const alive = () => {
+  if (document.hidden) {
+    aliveAt = -Infinity
+    return
+  }
+  if (Date.now() - aliveAt < ALIVE_MS) return
+  aliveAt = Date.now()
+  void Promise.resolve(api.plugin.request('room.alive')).catch(() => undefined)
+}
+setInterval(alive, TICK_MS)
+document.addEventListener('visibilitychange', alive)
+alive()

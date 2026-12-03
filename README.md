@@ -32,9 +32,11 @@ A PRD is a `claude.ai/artifact/…` link in the item's links, then its descripti
 
 **The Funnel graph panel** draws the same funnel as a picture: **You**, then each bot that owns work, then the four stage columns. Dashed wires join them: amber waits on you, blue is active, grey is done or not started. The wires stop moving when your system asks for reduced motion. Below the graph: a legend and **What the bots are doing**, one card per bot. Each bot shows its uploaded picture, else its Orca mascot, else its initial. Control Room ships no pictures: it reads them from your own Orca (`~/.orca/bots/<bot>/avatar.png`, and the mascots inside the installed Orca app). Each picture must be a real image of at most 128 KB, and an SVG must pass a safety check.
 
-The Funnel tab and the Funnel graph read only while you see them: 2 CLI reads per bot every 20 s (closed items and the bot work list). Hidden, they read nothing.
+The Funnel tab and the Funnel graph read only while you see them: the bot work list of each bot every 30 s, and its closed items every 60 s. Hidden, they read nothing.
 
 A status bar item counts the waits. Each new wait shows one desktop notification, never twice. You can turn notifications off in the plugin's settings.
+
+**When Control Room reads.** Each CLI call starts a new Orca process (about 0.8 CPU-seconds on Windows), so Control Room calls the CLI only while the Control Room panel or the Funnel graph panel is open and visible. Then it reads agents and gates every 30 s, and bot items, bots and Runs every 60 s. The CLI has no read for all bots at once, so that is one call per bot. With no panel open it makes no CLI call: the status bar count and notifications then change only from agent events, and the rest catches up the moment you open a panel.
 
 ## Install
 

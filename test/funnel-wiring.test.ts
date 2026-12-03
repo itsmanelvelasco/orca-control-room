@@ -63,10 +63,15 @@ const pieceTitles = (s: FunnelSnapshot): string[] => s.funnel.pieces.map((p) => 
 
 // ---------- review 1 and 2: the funnel never holds up Waits; identical calls run once ----------
 
-/** Mounts the worker on a mock host with `runner`; timers are kept for the test to fire. */
+/**
+ * Mounts the worker on a mock host with `runner`, with a Control Room panel open (`room.alive`);
+ * timers are kept for the test to fire, and `later(ms)` moves the worker's clock.
+ */
 async function mount(runner: CliRunner) {
   const real = { ...main.runtime }
   const timers: (() => void)[] = []
+  let clock = NOW
+  main.runtime.now = () => clock
   main.runtime.createRunner = () => runner
   main.runtime.setInterval = ((fn: () => void) => (timers.push(fn), 0)) as unknown as typeof setInterval
   main.runtime.setTimeout = (() => 0) as unknown as typeof setTimeout
@@ -74,12 +79,22 @@ async function mount(runner: CliRunner) {
   const settle = async (ms = 0) => {
     for (let i = 0; i < 40; i++) await new Promise((d) => setTimeout(d, ms))
   }
+  await worker.request('room.alive')
   await settle()
   const done = async () => {
     await worker.deactivate()
     Object.assign(main.runtime, real)
   }
-  return { worker, timers, settle, done }
+  /** Moves the clock `ms` on in 5 s steps; at each the panel says it is open and the timers fire. */
+  const later = async (ms: number) => {
+    for (let left = ms; left > 0; left -= 5_000) {
+      clock += Math.min(5_000, left)
+      await worker.request('room.alive')
+      for (const t of timers) t()
+      await settle()
+    }
+  }
+  return { worker, timers, settle, later, done }
 }
 
 const fixtureRunner = (run: (r: CliRequest) => Promise<CliResult>): CliRunner => ({
@@ -100,14 +115,15 @@ test('review 1: with every funnel --all call hung, Waits still reads open items 
     if (key.endsWith('--all') || key.startsWith('bot work list')) await new Promise<void>((d) => hung.push(d))
     return fixture(r)
   }
-  const { worker, timers, settle, done } = await mount(fixtureRunner(run))
+  const { worker, settle, later, done } = await mount(fixtureRunner(run))
   await worker.request('funnel.snapshot')
   await settle()
   assert.ok(hung.length > 0, 'the funnel read is under way and hung')
   const openReads = () => keys.filter((k) => k.startsWith('bot item list') && !k.endsWith('--all')).length
   const before = openReads()
-  for (const t of timers) t()
-  await settle()
+  // Open items are read every 2nd 30 s pass.
+  await later(30_000)
+  await later(30_000)
   assert.ok(openReads() > before, "Waits' open-items read ran while the funnel's --all calls hung")
   for (const d of hung.splice(0)) d()
   await settle()
@@ -170,7 +186,7 @@ test('R8: no ask, no call: a hidden Funnel tab costs 0 CLI calls, even when the 
   assert.equal(f.snapshot().status, 'loading')
 })
 
-test('R8: one read is 2 calls per bot (closed items, bot work) and nothing Waits already reads; 9 bots asked every second for 10 min', async () => {
+test('R8: a read is 1 call per bot (bot work), every 2nd read 2 (closed items too), and nothing Waits already reads; 9 bots asked every second for 10 min', async () => {
   const cli = funnelCli()
   let t = NOW
   const f = createFunnelRefresher({ run: cli.run, waits: () => waitsData(), now: () => t })
@@ -181,16 +197,17 @@ test('R8: one read is 2 calls per bot (closed items, bot work) and nothing Waits
     await f.refresh()
     if (cli.calls.length !== before) {
       reads.push(s)
-      assert.equal(cli.calls.length - before, 18, 'each read: 9 bots x 2 kinds')
+      assert.equal(cli.calls.length - before, reads.length % 2 === 1 ? 18 : 9, "each read: 9 bots of bot work; every 2nd read also 9 of closed items")
       before = cli.calls.length
     }
   }
   const kinds = new Set(cli.calls.map((c) => `${c.command}${(c as any).all ? ' --all' : ''}`))
   assert.deepEqual([...kinds].sort(), ['bot item list --all', 'bot work list'], 'no bot list, run-list, task, worker or gate call: those come from Waits')
-  // Due 20 s after the last read started, less 1 s of slack for an early panel tick.
-  assert.deepEqual(reads.slice(0, 4), [0, 19, 38, 57])
-  assert.equal(reads.length, 32)
-  assert.equal(cli.calls.length, 576, '576 calls in 10 min = 57.6 a minute, about 1 a second, only while the tab is visible')
+  // Due 30 s after the last read started, less 1 s of slack for an early panel tick. Closed items
+  // (--all) are read on every 2nd read only, so reads alternate 18 and 9 calls.
+  assert.deepEqual(reads.slice(0, 4), [0, 29, 58, 87])
+  assert.equal(reads.length, 21)
+  assert.equal(cli.calls.length, 288, "288 calls in 10 min = 28.8 a minute (was 57.6), only while the tab is visible")
 })
 
 test('the funnel: open items from Waits win; closed items and bot work come from the funnel read', async () => {
@@ -214,13 +231,13 @@ test('last good data: a failed call keeps that bot\'s rows and says so; a later 
   const f = createFunnelRefresher({ run: cli.run, waits: () => waitsData(), now: () => t })
   const first = await f.refresh(true)
   broken = true
-  t += 20_000
+  t += 30_000
   const second = await f.refresh()
   assert.deepEqual(pieceTitles(second), pieceTitles(first), 'bot 1 keeps its worker')
   assert.deepEqual(second.notes, ['bot work: bot work list failed for 1 bot: Orca timed out (showing the last good data)'])
   assert.ok(second.version > first.version)
   broken = false
-  t += 20_000
+  t += 30_000
   const third = await f.refresh()
   assert.deepEqual(third.notes, [])
 })
@@ -350,6 +367,10 @@ test('worker: funnel.snapshot answers at once, posts funnel.changed after the re
   }
   try {
     const worker = await mountWorker(main, { host: mockHost({ storage: { 'waits.notified': [] }, settings: { orcaCli: '', notifyNewWaits: false } }), events: ['agent.status.changed'] })
+    await settle()
+    assert.deepEqual(keys, ['bot list'], 'no panel open: only the one `bot list` of cli.status at start')
+    // The Control Room panel opens: Waits reads once, at once.
+    await worker.request('room.alive')
     await settle()
     assert.ok(!keys.some((k) => k.includes('--all') || k.startsWith('bot work list')), 'no funnel read before a panel asks')
     const first = (await worker.request('funnel.snapshot')) as FunnelSnapshot

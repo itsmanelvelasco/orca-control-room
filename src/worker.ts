@@ -1,9 +1,9 @@
 // Control Room worker. Slice 1: the CLI bridge. Slice 2: waits on you. Slice 3: the shipping line.
 // Slice 4: the Agents view. Funnel slice 2: the funnel, built from the Waits data.
 // - `cli.status`: the CLI path and one timed `bot list` (slice 1's live check).
-// - Waits on you (R4, R5, R9): refreshes every 4 s and on each agent event, answers `waits.get`,
-//   posts `waits.changed`, opens a wait's place on `waits.open`, notifies new waits once, and
-//   keeps the status bar count.
+// - Waits on you (R4, R5, R9): reads every 30 s while a Control Room or Funnel graph panel is open
+//   (none open: no CLI call), applies each agent event, answers `waits.get`, posts `waits.changed`,
+//   opens a wait's place on `waits.open`, notifies new waits once, and keeps the status bar count.
 // - The shipping line (R6): src/views/line.
 // - The Agents view (R7): src/views/agents, no CLI.
 // - The funnel: src/views/funnel, built from the Waits data.
@@ -15,7 +15,8 @@ import { createHostCliRunner } from './cli/index.ts'
 import type { CliRequest } from './cli/commands.ts'
 import { parseBotList, type AgentStatusEvent } from './model/index.ts'
 import { createNotifier, NOTIFIED_KEY, NOTIFY_SETTING, STATUS_ITEM, statusBarOf } from './notify.ts'
-import { createWaitsRefresher, FAST_MS, SLOW_EVERY, type WaitsSnapshot } from './views/waits/refresh.ts'
+import { AGENT_READ_GAP_MS, createWaitsRefresher, ITEMS_EVERY, PASS_MS, type WaitsSnapshot } from './views/waits/refresh.ts'
+import { createWatch } from './watch.ts'
 import { registerLine } from './views/line/worker.ts'
 import { registerAgents } from './views/agents/worker.ts'
 import { registerFunnel } from './views/funnel/worker.ts'
@@ -27,7 +28,7 @@ export const ORCA_CLI_SETTING = 'orcaCli'
 export const GATES_SEEN_KEY = 'waits.gatesSeen'
 
 /** Seams for the worker test: a fake CLI runner and timers. Orca never changes them. */
-export const runtime = { createRunner: createHostCliRunner, setInterval, setTimeout, pictureDeps: undefined as (() => PictureDeps) | undefined }
+export const runtime = { createRunner: createHostCliRunner, setInterval, setTimeout, now: (): number => Date.now(), pictureDeps: undefined as (() => PictureDeps) | undefined }
 
 let stop: (() => void) | null = null
 
@@ -109,7 +110,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   funnel = registerFunnel(orca, run, () => refresher.data())
   registerGraph(orca, funnel, () => refresher.data(), runtime.pictureDeps)
 
-  orca.panels.handle('waits.get', () => refresher.snapshot())
+  // A panel that opens asks for the waits: that counts as open (src/watch.ts).
+  orca.panels.handle('waits.get', () => {
+    watch.touch()
+    return refresher.snapshot()
+  })
   orca.panels.handle('waits.open', async (input) => {
     const key = input && typeof input === 'object' && typeof input.key === 'string' ? input.key : ''
     const wait = refresher.snapshot().waits.find((w) => w.key === key)
@@ -129,14 +134,18 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   })
 
-  // Two loops, every 4 s each, that never wait on each other (R5: a trust label within 10 s even
-  // when item and gate calls are slow). The agent loop reads `worktree ps` only; the item loop
-  // reads items and gates, and every 5th tick (20 s) bots and Runs too. A loop never starts while
-  // its last pass runs; a slow tick it skips is taken by its next pass.
+  // Each CLI call starts a new orca.exe (about 0.8 CPU-s on Windows), so the loops run only while a
+  // Control Room or Funnel graph panel is open (src/watch.ts), and slowly: one pass every 30 s
+  // reads `worktree ps` and the gates; every 2nd pass (60 s) also the bot items, bots, Runs, tasks
+  // and workers. A panel that opens gets one full pass at once. With no panel open no loop runs,
+  // the status bar item included: agent events still update the waits, with no CLI call. A loop
+  // never starts while its last pass runs (R5: the agent loop never waits on slow item calls).
   const log = (e: unknown): void => orca.log(`waits cycle failed: ${String((e as Error)?.message ?? e).slice(0, 200)}`)
   let agentRun: Promise<void> | null = null
+  let lastAgentRead = -Infinity
   const agentCycle = (): Promise<void> => {
     if (agentRun) return agentRun
+    lastAgentRead = runtime.now()
     agentRun = refresher.agentCycle().catch(log).finally(() => {
       agentRun = null
     })
@@ -154,22 +163,50 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     })
     return itemRun
   }
-  let tick = 0
-  const timer = runtime.setInterval(() => {
-    tick++
+  let gateRun: Promise<void> | null = null
+  const gateCycle = (): Promise<void> => {
+    if (gateRun || itemRun) return gateRun ?? (itemRun as Promise<void>)
+    gateRun = refresher.gateCycle().catch(log).finally(() => {
+      gateRun = null
+    })
+    return gateRun
+  }
+  let passes = 0
+  let lastPass = -Infinity
+  const pass = (): void => {
+    lastPass = runtime.now()
+    const items = passes % ITEMS_EVERY === 0
+    passes++
     void agentCycle()
-    void itemCycle(tick % SLOW_EVERY === 0)
-  }, FAST_MS)
-  // After an agent event: update at once from the event, then read `worktree ps` soon after.
+    void (items ? itemCycle(true) : gateCycle())
+  }
+  // A panel opened (or came back after LEASE_MS hidden): read everything once, now.
+  const watch = createWatch({
+    now: () => runtime.now(),
+    onOpen: () => {
+      passes = 0
+      pass()
+    }
+  })
+  orca.panels.handle('room.alive', () => {
+    watch.touch()
+    return { open: true }
+  })
+  const timer = runtime.setInterval(() => {
+    if (watch.open() && runtime.now() - lastPass >= PASS_MS) pass()
+  }, TICK_MS)
+  // After an agent event: update at once from the event (no CLI call), and while a panel is open
+  // read `worktree ps` soon after, at most every AGENT_READ_GAP_MS.
   let soon: ReturnType<typeof setTimeout> | null = null
   orca.events.on('agent.status.changed', (e) => {
     refresher.onAgentEvent(e as AgentStatusEvent)
-    if (!soon) {
-      soon = runtime.setTimeout(() => {
-        soon = null
-        void agentCycle()
-      }, 500)
-    }
+    if (soon || !watch.open()) return
+    const wait = Math.max(500, lastAgentRead + AGENT_READ_GAP_MS - runtime.now())
+    soon = runtime.setTimeout(() => {
+      soon = null
+      // A read already running may have started before the event: read again after it.
+      if (watch.open()) void (agentRun ? agentRun.then(agentCycle) : agentCycle())
+    }, wait)
   })
   stop = () => {
     clearInterval(timer)
@@ -177,9 +214,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     // End the CLI calls still running, so a stopped worker leaves no child process behind.
     cli.stop?.()
   }
-  void agentCycle()
-  void itemCycle(true)
 }
+
+/** How often the worker checks whether a pass is due. No CLI call. */
+export const TICK_MS = 1_000
 
 export function deactivate(): void {
   stop?.()

@@ -12,12 +12,17 @@ const fakeRunner = (): CliRunner => ({
   reset: () => undefined
 })
 
-async function start(storage: Record<string, any> = { 'waits.notified': [] }, settings: Record<string, any> = { orcaCli: '', notifyNewWaits: true }) {
+/** Starts the worker; with `open` (the default) a Control Room panel opens at once (`room.alive`). */
+async function start(storage: Record<string, any> = { 'waits.notified': [] }, settings: Record<string, any> = { orcaCli: '', notifyNewWaits: true }, open = true) {
   const real = { ...main.runtime }
   const timers: (() => void)[] = []
   /** The "read `worktree ps` soon after an event" timeouts, run by the test. */
   const soon: (() => void)[] = []
-  main.runtime.createRunner = fakeRunner
+  /** Every CLI call, by argv without `--json`. */
+  const keys: string[] = []
+  let clock = 1795400900000
+  main.runtime.now = () => clock
+  main.runtime.createRunner = () => ({ ...fakeRunner(), run: fixtureRun((k) => keys.push(k)) })
   main.runtime.setInterval = ((fn: () => void) => (timers.push(fn), 0)) as unknown as typeof setInterval
   main.runtime.setTimeout = ((fn: () => void) => (soon.push(fn), 0)) as unknown as typeof setTimeout
   const host = mockHost({ storage, settings })
@@ -26,12 +31,67 @@ async function start(storage: Record<string, any> = { 'waits.notified': [] }, se
     for (let i = 0; i < 20; i++) await new Promise((d) => setTimeout(d, 0))
   }
   await settle()
+  if (open) {
+    await worker.request('room.alive')
+    await settle()
+  }
+  /**
+   * Moves the worker's clock `ms` on in 5 s steps, firing its timers at each. With `open`, the
+   * panel says it is open at each step, as the real one does every 5 s.
+   */
+  const later = async (ms: number, open = true) => {
+    for (let left = ms; left > 0; left -= 5_000) {
+      clock += Math.min(5_000, left)
+      if (open) await worker.request('room.alive')
+      for (const t of timers) t()
+      await settle()
+    }
+  }
   const done = async () => {
     await worker.deactivate()
     Object.assign(main.runtime, real)
   }
-  return { host, worker, settle, timers, soon, done }
+  return { host, worker, settle, timers, soon, keys, later, done }
 }
+
+test('no panel open: no CLI call but the one `bot list` at start, the status bar included; agent events still count', async () => {
+  const { host, worker, keys, soon, later, settle, done } = await start(undefined, undefined, false)
+  await later(10 * 60_000, false)
+  assert.deepEqual(keys, ['bot list'], 'cli.status at start only')
+  await worker.emit('agent.status.changed', { workspaceId: null, paneKey: 'pane-loose:1', terminalId: 'term_8e4f3fb7-bd76-4a6c-8e92-3f5e3a3a9d44', title: 'Loose agent', state: 'blocked', receivedAt: 1795400800000 })
+  await settle()
+  assert.equal((host.callsOf('statusBar.update').at(-1) as any).text, '1 waiting', 'the event updates the count, no CLI call')
+  assert.equal(soon.length, 0, 'no `worktree ps` read after the event while no panel is open')
+  assert.deepEqual(keys, ['bot list'])
+  await done()
+})
+
+test('a panel opens: one full read at once; then every 30 s, items every 60 s; it closes: reads stop after 15 s', async () => {
+  const { worker, keys, later, settle, done } = await start(undefined, undefined, false)
+  keys.length = 0
+  await worker.request('waits.get')
+  await settle()
+  const count = (prefix: string) => keys.filter((k) => k.startsWith(prefix)).length
+  assert.equal(count('worktree ps'), 1)
+  assert.equal(count('bot list'), 1)
+  assert.equal(count('bot item list'), 2, 'the 2 bots of the waits case')
+  // The panel stays open (it says so every 5 s).
+  await later(30_000)
+  assert.equal(count('worktree ps'), 2, '30 s: `worktree ps` and gates')
+  assert.equal(count('bot item list'), 2, 'items wait for the 2nd pass')
+  assert.equal(count('orchestration gate-list'), 2)
+  await later(30_000)
+  assert.equal(count('bot item list'), 4, '60 s: items again')
+  // No ask for more than LEASE_MS: the panel closed, nothing more is read.
+  const n = keys.length
+  await later(90_000, false)
+  assert.equal(keys.length, n)
+  // It opens again: one full read at once.
+  await worker.request('room.alive')
+  await settle()
+  assert.equal(count('bot item list'), 6)
+  await done()
+})
 
 test('worker: waits.get answers the fixture waits; status bar counts them; one notification each', async () => {
   const { host, worker, done } = await start()
@@ -48,10 +108,11 @@ test('worker: waits.get answers the fixture waits; status bar counts them; one n
 })
 
 test('worker: a later cycle with the same waits notifies nothing more', async () => {
-  const { host, worker, settle, timers, done } = await start()
+  const { host, worker, keys, later, done } = await start()
   const n = host.callsOf('notifications.show').length
-  for (const t of timers) t()
-  await settle()
+  const calls = keys.length
+  await later(60_000)
+  assert.ok(keys.length > calls, 'it read again')
   assert.equal(host.callsOf('notifications.show').length, n)
   assert.deepEqual(worker.refusals, [])
   await done()
