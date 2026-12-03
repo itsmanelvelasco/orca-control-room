@@ -195,6 +195,20 @@ test('R7: bot text is cut to one line', () => {
   assert.equal(draw.cut('abcdefghij', 5), 'abcd…')
 })
 
+test('R7: bot text loses bidi overrides, invisible format and C1 control characters, and is cut by code points', () => {
+  // U+202E would show "Pay 1000" as "0001 yaP"-style mirrored text; zero-width and C1 characters hide text.
+  assert.equal(draw.cut('Pay \u202E0001\u202C now', 100), 'Pay 0001 now')
+  assert.equal(draw.cut('a\u200Bb\u200Fc\u2066d\u2069\u0085e\u009Bf', 100), 'abcdef')
+  assert.equal(draw.cut('\uFEFFtitle', 100), 'title')
+  // An emoji at the cut is kept whole, never half a surrogate pair.
+  assert.equal(draw.cut('ab😀cdef', 4), 'ab😀…')
+  assert.doesNotMatch(draw.cut('ab😀cdef', 3), /[\uD800-\uDFFF](?![\uDC00-\uDFFF])/)
+  // The same rules wherever the page draws bot text: a bot name with an override.
+  const { graph } = demoGraph()
+  const g = { ...graph, bots: graph.bots.map((b, i) => (i === 0 ? { ...b, name: 'Atlas\u202Esil' } : b)), doing: graph.doing.map((d, i) => (i === 0 ? { ...d, botName: 'Atlas\u202Esil', title: 'x\u2067y' } : d)) }
+  for (const html of [draw.graphSvg(g), draw.doingHtml(g)]) assert.doesNotMatch(html, /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u0080-\u009F]/)
+})
+
 test('R9 page: a picture is used only when it is a data:image URL; otherwise the bot initial is drawn', () => {
   const { graph } = demoGraph()
   const id = graph.bots[0].id
