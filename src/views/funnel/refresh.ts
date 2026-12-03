@@ -4,7 +4,8 @@
 // gates, the waits, agent events), so the funnel adds no call for it. The funnel reads only the
 // two sources Waits does not: closed items (`bot item list --all`) and each bot's workers with
 // their PRs (`bot work list`). Those reads run only while a panel asks (the Funnel tab is
-// visible), at most every `refreshSeconds` (20 s), one bot at a time per source, and only once
+// visible), at most every `refreshSeconds` (30 s; closed items every 2nd read, 60 s, or on a
+// Refresh press), one bot at a time per source, and only once
 // Waits has read. They never queue in front of Waits: an identical call shares the one running
 // (the runner merges by argv), any other runs alongside. A failed call keeps that bot's last good
 // rows and says so in a note; a timeout or a missing CLI stops that source for the turn.
@@ -19,7 +20,9 @@ import { cleanText } from '../line/model.ts'
 import type { WaitsData } from '../waits/refresh.ts'
 import { buildFunnel, funnelDetails, STAGES, type Funnel, type FunnelDetails } from './model.ts'
 
-export const DEFAULT_REFRESH_SECONDS = 20
+export const DEFAULT_REFRESH_SECONDS = 30
+/** Closed items change slowly: `bot item list --all` runs every 2nd read (one call per bot). */
+export const CLOSED_EVERY = 2
 /** A panel tick (every 1 s) that lands a little early still refreshes. */
 export const SLACK_MS = 1_000
 /** At least this long between the end of one read and the start of the next. */
@@ -85,6 +88,8 @@ export function createFunnelRefresher(opts: {
   const works = new Map<string, BotWork[]>()
   /** Notes of the last read, one per source that failed. */
   let readNotes: string[] = []
+  /** The closed-items note of the last read that read them: kept on reads that skip them. */
+  let closedNote: string | null = null
   /** Set once a call comes back `stopped`: the worker is shutting down. */
   let stopping = false
   /** Set while the build fails, cleared by a good build; never stacks. */
@@ -171,24 +176,29 @@ export function createFunnelRefresher(opts: {
 
   const closedOnly = (r: unknown): BotItem[] => parseBotItemList(r).items.filter((i) => i.status === 'done' || i.status === 'canceled')
 
-  async function read(w: WaitsData): Promise<void> {
+  /** Reads started; closed items are read on every CLOSED_EVERY-th one. */
+  let reads = 0
+  async function read(w: WaitsData, force: boolean): Promise<void> {
+    const closed = force || reads % CLOSED_EVERY === 0
+    reads++
     const bots = w.bots.filter((b) => !b.paused && isBotId(b.id)).slice(0, MAX_BOTS).map((b) => b.id)
     // A bot no longer listed (or paused) drops its rows.
     for (const m of [closedItems, works] as Map<string, unknown>[]) for (const k of [...m.keys()]) if (!bots.includes(k)) m.delete(k)
     const [a, b] = await Promise.all([
-      lane(bots, (bot) => ({ command: 'bot item list', bot, all: true }), closedOnly, closedItems, 'closed items: bot item list --all'),
+      closed ? lane(bots, (bot) => ({ command: 'bot item list', bot, all: true }), closedOnly, closedItems, 'closed items: bot item list --all') : Promise.resolve(closedNote),
       lane(bots, (bot) => ({ command: 'bot work list', bot }), (r) => parseBotWorkList(r).items, works, 'bot work: bot work list')
     ])
     if (stopping) return
+    closedNote = a
     readNotes = [a, b].filter((n): n is string => n !== null)
   }
 
   /** Starts a read; only once Waits has read, so the bots are known and the result is real. */
-  const start = (): Promise<FunnelSnapshot> => {
+  const start = (force = false): Promise<FunnelSnapshot> => {
     const w = opts.waits()
     if (w.updatedAt === null) return Promise.resolve(dirty ? build() : snap)
     lastStart = now()
-    running = read(w)
+    running = read(w, force)
       .catch((e: unknown) => {
         readNotes = [`funnel read failed: ${cleanText(String((e as Error)?.message ?? e), 160)}`]
       })
@@ -207,15 +217,15 @@ export function createFunnelRefresher(opts: {
     refresh(force = false) {
       lastAsk = now()
       if (running) return running
-      // `force` skips the 20 s wait, never the 2 s gap: repeated clicks do not stack reads.
+      // `force` skips the 30 s wait (and reads closed items too), never the 2 s gap: repeated clicks do not stack reads.
       if (force ? !gapOk() : !due()) return Promise.resolve(dirty ? build() : snap)
-      return start()
+      return start(force)
     },
     onWaitsChanged() {
       dirty = true
       // No panel watching: the next ask builds, so a hidden tab costs no build either.
       if (!watching()) return
-      // Waits just read for the first time while a panel waits: read now, not 20 s later.
+      // Waits just read for the first time while a panel waits: read now, not 30 s later.
       if (readAt === null && !running && opts.waits().updatedAt !== null) {
         void start()
         return

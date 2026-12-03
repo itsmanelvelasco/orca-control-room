@@ -1,5 +1,5 @@
 // The Funnel tab (funnel slice 3). While visible it asks the worker every second; the worker reads
-// when one is due (about every 20 s) and answers `null` when nothing changed, so an ask is cheap.
+// when one is due (about every 30 s) and answers `null` when nothing changed, so an ask is cheap.
 // A hidden tab asks nothing, so it costs no CLI call (R8). Presses only open or focus (R6).
 import { atom, plugin, read, set, type PanelContext } from 'orca'
 import '../../protocol.ts'

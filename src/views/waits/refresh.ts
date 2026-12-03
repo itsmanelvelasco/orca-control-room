@@ -1,9 +1,12 @@
-// R9: keeps the waits current, in two loops that never wait on each other:
-// - the agent loop (`agentCycle`): `worktree ps` only (agent states and trust reasons), every 4 s
-//   and soon after each agent event, so a trust prompt gets its label within 10 s even when the
-//   other calls are slow;
-// - the item loop (`itemCycle`): bot items and gates every 4 s; every 20 s also the lists those
-//   depend on (bots, Runs, and the tasks and workers of each Run).
+// R9: keeps the waits current, in loops that never wait on each other. The worker (src/worker.ts)
+// runs them only while a panel is open, one pass every 30 s:
+// - the agent loop (`agentCycle`): `worktree ps` only (agent states and trust reasons), each pass
+//   and soon after an agent event (at most every 10 s), so a trust prompt gets its label in 10 s;
+// - the gate loop (`gateCycle`): the gates of each live Run, each pass;
+// - the item loop (`itemCycle`): every 2nd pass (60 s), bot items and gates, and with `slow` the
+//   lists those depend on (bots, Runs, and the tasks and workers of each Run).
+// The CLI has no read for all bots at once (`bot item list` needs `--bot`), so items stay one call
+// per bot: reading them every 60 s, not every 4 s, keeps the call count down.
 // Calls of one kind never overlap: each command name is a lane, a lane runs its calls one after
 // another, and a cycle skips a lane that is still busy. A failed call keeps the last good data of
 // that source.
@@ -17,8 +20,12 @@ import {
 import { collectWaits, type AgentSpell, type Wait } from './collect.ts'
 import { clean, MAX } from './text.ts'
 
-export const FAST_MS = 4_000
-export const SLOW_EVERY = 5 // 5 x 4 s = 20 s
+/** One pass while a panel is open: `worktree ps` and the gates. */
+export const PASS_MS = 30_000
+/** Every 2nd pass (60 s) also reads bot items, bots, Runs, tasks and workers. */
+export const ITEMS_EVERY = 2
+/** After an agent event, `worktree ps` is read again at most this often (R5: a trust label in 10 s). */
+export const AGENT_READ_GAP_MS = 10_000
 /** Backoff after the CLI is missing or answers runtime_unavailable (PRD 5): 4, 8, 16 ... 60 s, once per failed cycle. */
 export const BACKOFF_MS = { first: 4_000, max: 60_000 } as const
 /** Agent events cap, so a long session does not grow the map without end. */
@@ -69,6 +76,8 @@ export type WaitsRefresher = {
   agentCycle(): Promise<void>
   /** The item loop once: bot items and gates; `slow` also re-reads bots, Runs, tasks and workers. */
   itemCycle(slow: boolean): Promise<void>
+  /** The gates of each live Run only. Before the first item pass, that full pass instead. */
+  gateCycle(): Promise<void>
   /** An `agent.status.changed` payload: updates the list at once, no CLI call. */
   onAgentEvent(e: AgentStatusEvent): void
   snapshot(): WaitsSnapshot
@@ -244,16 +253,8 @@ export function createWaitsRefresher(deps: { run: RunCli; now?: () => number; on
       if (!ps.truncated) dropClosed(readFrom)
     })
 
-  const itemLanes = async (pass: Pass): Promise<void> => {
-    await Promise.all([
-      lane('bot item list', async () => {
-        for (const bot of bots) {
-          if (bot.paused) continue
-          const r = await call({ command: 'bot item list', bot: bot.id }, pass)
-          if (r !== null) items.set(bot.id, parseBotItemList(r).items)
-        }
-      }),
-      lane('orchestration gate-list', async () => {
+  const gateLane = (pass: Pass): Promise<void> =>
+    lane('orchestration gate-list', async () => {
         for (const run of liveRuns()) {
           const r = await call({ command: 'orchestration gate-list', run: run.id }, pass)
           if (r === null) continue
@@ -267,6 +268,17 @@ export function createWaitsRefresher(deps: { run: RunCli; now?: () => number; on
           gates.set(run.id, list)
         }
       })
+
+  const itemLanes = async (pass: Pass): Promise<void> => {
+    await Promise.all([
+      lane('bot item list', async () => {
+        for (const bot of bots) {
+          if (bot.paused) continue
+          const r = await call({ command: 'bot item list', bot: bot.id }, pass)
+          if (r !== null) items.set(bot.id, parseBotItemList(r).items)
+        }
+      }),
+      gateLane(pass)
     ])
   }
 
@@ -340,12 +352,23 @@ export function createWaitsRefresher(deps: { run: RunCli; now?: () => number; on
     if (!pass.failed) saveSeen()
   }
 
+  const gateCycle = async (): Promise<void> => {
+    if (!itemsStarted) return itemCycle(true)
+    if (now() < backoffUntil) return
+    const pass: Pass = { failed: false, backoff: false, answered: false }
+    await gateLane(pass)
+    itemsClean = !pass.failed
+    finish(pass)
+    if (!pass.failed) saveSeen()
+  }
+
   return {
     async cycle(slow) {
       await Promise.all([agentCycle(), itemCycle(slow)])
     },
     agentCycle,
     itemCycle,
+    gateCycle,
     onAgentEvent(e) {
       // A payload with no pane key is dropped: keyed by `undefined`, every such event would be one agent.
       if (!isAgentEvent(e)) return

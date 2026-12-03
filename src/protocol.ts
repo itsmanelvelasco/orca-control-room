@@ -37,8 +37,10 @@ declare module 'orca' {
     'graph.pictures': { output: { sigs: Record<string, string | null> } }
     /** Funnel slice 4 (R9): one picture as a `data:` URL (at most 128 KB of file), with its signature. One per answer, so an answer stays far below 256 KiB. */
     'graph.picture': { input: { key: string }; output: { key: string; sig: string | null; picture: Picture | null } }
-    /** R4: the waits as the worker last read them. */
+    /** R4: the waits as the worker last read them. Counts as a panel ask (src/watch.ts). */
     'waits.get': { output: WaitsSnapshot }
+    /** A visible Control Room or Funnel graph panel says it is open, every 5 s. No CLI call; the worker polls only while one is (src/watch.ts). */
+    'room.alive': { output: { open: boolean } }
     /** Opens or focuses the place of one wait. Takes only the row key; the worker looks up where it goes. */
     'waits.open': { input: { key: string }; output: { opened: boolean; reason?: 'unknown' | 'no_target' | 'failed' } }
     /** R7: every agent, grouped by project. Reads again when the last read is older than 3 s, or with `force`. No CLI. */
