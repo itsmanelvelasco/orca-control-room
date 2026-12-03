@@ -28,12 +28,16 @@ no_changelog_edit() {
   fi
 }
 
-# Fixtures are public: no e-mail addresses, no real home folders, no repos outside example-org.
+# Test data is public: no e-mail addresses, no real home folders, no repos outside example-org.
+# Test data is test/ (fixtures and the data written inline in tests) and the demo data the panels
+# and screenshots draw (src/views/*/demo.ts, src/views/room/panel.check.ts). Home folders match in
+# any case (`C:\users\x`) and without a drive (`\Users\x`, as HOMEPATH holds it).
 # Each match is checked on its own (grep -o), so an allowed value on the same line hides nothing.
 fixtures_clean() {
   local found
-  found=$(grep -rEoh '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}|[A-Za-z]:[\\/]+Users[\\/]+(\\)?[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|github\.com/[A-Za-z0-9-]+' test/fixtures \
-    | grep -vxE '[A-Za-z]:[\\/]+Users[\\/]+(\\)?alex|/Users/alex|/home/alex|github\.com/example-org' | sort -u)
+  found=$(grep -rEoh '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}|([A-Za-z]:)?[\\/]+[Uu][Ss][Ee][Rr][Ss][\\/]+(\\)?[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|github\.com/[A-Za-z0-9-]+' \
+      test src/views/*/demo.ts src/views/room/panel.check.ts \
+    | grep -vxE '([A-Za-z]:)?[\\/]+[Uu]sers[\\/]+(\\)?alex|/home/alex|github\.com/example-org' | sort -u)
   if [ -n "$found" ]; then
     printf 'not allowed in fixtures: %s\n' $found
     return 1

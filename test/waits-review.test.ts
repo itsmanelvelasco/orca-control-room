@@ -237,3 +237,37 @@ test('nit: the banner text is cleaned and cut', async () => {
   assert.ok(m.startsWith('bad x'), m.slice(0, 20))
   assert.equal(Array.from(m).length, MAX.what)
 })
+
+// ---------- audit: malformed agent events ----------
+
+test('audit: a malformed agent.status.changed never throws and adds no wait', async () => {
+  const r = createWaitsRefresher({ run: fixtureRun() })
+  await r.cycle(true)
+  const before = r.snapshot().waits.map((w) => w.key)
+  const junk = [null, undefined, 1, 'x', [], {}, { state: 'blocked', receivedAt: 1 }, { paneKey: 5, state: 'blocked' }, { paneKey: '', state: 'blocked' }]
+  for (const e of junk) r.onAgentEvent(e as unknown as AgentStatusEvent)
+  assert.deepEqual(r.snapshot().waits.map((w) => w.key), before)
+})
+
+test('audit: two events with no pane key are not one agent', async () => {
+  const r = createWaitsRefresher({ run: fixtureRun() })
+  await r.cycle(true)
+  const n = r.snapshot().waits.length
+  r.onAgentEvent({ ...LOOSE, paneKey: undefined, terminalId: undefined, title: 'One' } as unknown as AgentStatusEvent)
+  r.onAgentEvent({ ...LOOSE, paneKey: undefined, terminalId: undefined, title: 'Two' } as unknown as AgentStatusEvent)
+  assert.equal(r.snapshot().waits.length, n)
+})
+
+test('audit: agentFromEvent reads each field leniently', () => {
+  const e = { workspaceId: 7, paneKey: 'pane-odd:1', terminalId: { id: 'x' }, title: ['t'], state: 'exploded', receivedAt: 'soon', mainAgent: { state: 'waiting', stateStartedAt: '1795400800000' } }
+  const a = agentFromEvent(e as unknown as AgentStatusEvent)
+  assert.equal(a.key, 'pane-odd:1')
+  assert.equal(a.terminalId, null)
+  assert.equal(a.workspaceId, null)
+  assert.equal(a.title, null)
+  assert.equal(a.state, 'working')
+  assert.equal(a.stateStartedAt, null)
+  const ok = agentFromEvent({ workspaceId: 'ws1', paneKey: 'p:1', state: 'blocked', receivedAt: 10, mainAgent: { state: 'blocked', stateStartedAt: 5 } })
+  assert.equal(ok.stateStartedAt, 5)
+  assert.equal(agentFromEvent({ workspaceId: null, paneKey: 'p:2', state: 'waiting', receivedAt: 10, mainAgent: 'x' as never }).stateStartedAt, 10)
+})

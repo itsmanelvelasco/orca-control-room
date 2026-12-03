@@ -14,7 +14,7 @@
 import type { CliRequest } from '../../cli/commands.ts'
 import type { CliFailure, CliResult } from '../../cli/run.ts'
 import {
-  agentFromEvent, parseBotItemList, parseBotList, parseGateList, parseRunList, parseTaskList, parseWorkerList, parseWorktreePs,
+  agentFromEvent, isAgentEvent, parseBotItemList, parseBotList, parseGateList, parseRunList, parseTaskList, parseWorkerList, parseWorktreePs,
   type Agent, type AgentStatusEvent, type Bot, type BotItem, type Gate, type Run, type Task, type Worker, type Worktree
 } from '../../model/index.ts'
 import { collectWaits, type AgentSpell, type Wait } from './collect.ts'
@@ -370,6 +370,8 @@ export function createWaitsRefresher(deps: { run: RunCli; now?: () => number; on
     itemCycle,
     gateCycle,
     onAgentEvent(e) {
+      // A payload with no pane key is dropped: keyed by `undefined`, every such event would be one agent.
+      if (!isAgentEvent(e)) return
       const a = agentFromEvent(e)
       events.delete(a.key)
       events.set(a.key, { agent: a, seq: ++seq })

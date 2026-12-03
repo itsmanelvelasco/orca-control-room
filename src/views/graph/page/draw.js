@@ -22,10 +22,18 @@ export function esc(v) {
   return String(v ?? '').replace(/[&<>"'`]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' })[c] ?? c)
 }
 
-/** One line, at most `n` characters, with "…" when cut. */
+/**
+ * Invisible characters that can make text read differently than it is: C1 controls, zero-width
+ * and direction marks, bidi embeddings and overrides, bidi isolates, the BOM. The same set the
+ * worker's text cleaners drop (src/views/waits/text.ts, src/views/line/model.ts).
+ */
+const INVISIBLE = /[\u0080-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g
+
+/** One line, at most `n` characters (code points, so an emoji is never split), with "…" when cut. */
 export function cut(v, n) {
-  const s = String(v ?? '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim()
-  return s.length > n ? `${s.slice(0, Math.max(1, n - 1)).trimEnd()}…` : s
+  const s = String(v ?? '').replace(INVISIBLE, '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim()
+  const chars = Array.from(s)
+  return chars.length > n ? `${chars.slice(0, Math.max(1, n - 1)).join('').trimEnd()}…` : s
 }
 
 /** A wire kind from the worker, or `done` when it is anything else. */
