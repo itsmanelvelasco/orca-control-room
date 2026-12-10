@@ -196,15 +196,26 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (watch.open() && runtime.now() - lastPass >= PASS_MS) pass()
   }, TICK_MS)
   // After an agent event: update at once from the event (no CLI call), and while a panel is open
-  // read `worktree ps` soon after, at most every AGENT_READ_GAP_MS.
+  // read `worktree ps` soon after. An agent that now waits or is blocked may be at a trust prompt,
+  // which only `worktree ps` names (R5: the label within 10 s), so that read starts in 0.5 s; after
+  // any other event, at most every AGENT_READ_GAP_MS. A read already running when the timer fires
+  // may have started before the event, so the read runs again after it: worst case one `ps` still
+  // running plus one new `ps`, 2 x 4.3 s live.
   let soon: ReturnType<typeof setTimeout> | null = null
+  let soonAt = Infinity
   orca.events.on('agent.status.changed', (e) => {
-    refresher.onAgentEvent(e as AgentStatusEvent)
-    if (soon || !watch.open()) return
-    const wait = Math.max(500, lastAgentRead + AGENT_READ_GAP_MS - runtime.now())
+    const event = e as AgentStatusEvent
+    refresher.onAgentEvent(event)
+    if (!watch.open()) return
+    const waits = event.state === 'waiting' || event.state === 'blocked'
+    const wait = waits ? EVENT_READ_MS : Math.max(EVENT_READ_MS, lastAgentRead + AGENT_READ_GAP_MS - runtime.now())
+    // A read is already due by then: keep it. A later one gives way to this sooner one.
+    if (soon && soonAt <= runtime.now() + wait) return
+    if (soon) clearTimeout(soon)
+    soonAt = runtime.now() + wait
     soon = runtime.setTimeout(() => {
       soon = null
-      // A read already running may have started before the event: read again after it.
+      soonAt = Infinity
       if (watch.open()) void (agentRun ? agentRun.then(agentCycle) : agentCycle())
     }, wait)
   })
@@ -218,6 +229,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
 /** How often the worker checks whether a pass is due. No CLI call. */
 export const TICK_MS = 1_000
+/** How soon after an agent event `worktree ps` is read at the earliest: a burst of events is one read. */
+export const EVENT_READ_MS = 500
 
 export function deactivate(): void {
   stop?.()

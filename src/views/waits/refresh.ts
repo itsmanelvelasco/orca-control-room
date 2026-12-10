@@ -1,7 +1,8 @@
 // R9: keeps the waits current, in loops that never wait on each other. The worker (src/worker.ts)
 // runs them only while a panel is open, one pass every 30 s:
 // - the agent loop (`agentCycle`): `worktree ps` only (agent states and trust reasons), each pass
-//   and soon after an agent event (at most every 10 s), so a trust prompt gets its label in 10 s;
+//   and 0.5 s after an event that says an agent waits or is blocked (other events: at most every
+//   10 s), so a trust prompt gets its label within 10 s;
 // - the gate loop (`gateCycle`): the gates of each live Run, each pass;
 // - the item loop (`itemCycle`): every 2nd pass (60 s), bot items and gates, and with `slow` the
 //   lists those depend on (bots, Runs, and the tasks and workers of each Run).
@@ -24,7 +25,7 @@ import { clean, MAX } from './text.ts'
 export const PASS_MS = 30_000
 /** Every 2nd pass (60 s) also reads bot items, bots, Runs, tasks and workers. */
 export const ITEMS_EVERY = 2
-/** After an agent event, `worktree ps` is read again at most this often (R5: a trust label in 10 s). */
+/** After an agent event that is not a wait, `worktree ps` is read again at most this often. A wait reads in 0.5 s (R5). */
 export const AGENT_READ_GAP_MS = 10_000
 /** Backoff after the CLI is missing or answers runtime_unavailable (PRD 5): 4, 8, 16 ... 60 s, once per failed cycle. */
 export const BACKOFF_MS = { first: 4_000, max: 60_000 } as const
