@@ -54,5 +54,5 @@ export function caseInputs(raw: unknown, now?: number): { waits: WaitsData; clos
 export function funnelFromCase(raw: unknown, now?: number): FunnelSnapshot {
   const { waits, closed, works, now: at } = caseInputs(raw, now)
   const funnel = buildFunnel({ items: [...waits.items, ...closed], works, runs: waits.runs, waits: waits.waits, now: at })
-  return { status: 'ok', version: 1, updatedAt: at, waitsAt: at, funnel, details: funnel.pieces.length ? funnelDetails(funnel, waits.runs) : emptyDetails(), notes: [], buildMs: 0, refreshSeconds: 20 }
+  return { status: 'ok', version: 1, updatedAt: at, waitsAt: at, funnel, details: funnel.pieces.length ? funnelDetails(funnel, waits.runs) : emptyDetails(), notes: [], buildMs: 0, refreshSeconds: 30 }
 }

@@ -2,7 +2,9 @@
 // Shipping line (R6), Agents (R7) and Funnel (funnel PRD, gate A: a 4th tab; Shipping line stays).
 // Each tab is the view module of its slice, set up once here.
 // A tab polls only while the panel is visible and that tab is the one shown.
-import { atom, derived, read, set, Tab, Tabs, type PanelContext } from 'orca'
+import { atom, derived, plugin, read, set, Tab, Tabs, type PanelContext } from 'orca'
+import '../../protocol.ts'
+import { ALIVE_MS } from '../../watch.ts'
 import * as waits from '../waits/panel.tsx'
 import * as line from '../line/panel.tsx'
 import * as agents from '../agents/panel.tsx'
@@ -27,7 +29,31 @@ function contextFor(ctx: PanelContext, id: TabId): PanelContext {
   return { ...ctx, visible: derived(() => read(ctx.visible) && read(shown) === id) }
 }
 
+/**
+ * Tells the worker this panel is open, at once when it shows and every ALIVE_MS while visible.
+ * The worker reads the CLI only while a panel says so (src/watch.ts): a hidden or closed panel
+ * costs no CLI call, and the status bar item waits for the next open panel.
+ */
+function startAlive(ctx: PanelContext): void {
+  let last = -Infinity
+  const alive = (): void => {
+    if (!read(ctx.visible)) {
+      last = -Infinity
+      return
+    }
+    if (Date.now() - last < ALIVE_MS) return
+    last = Date.now()
+    void plugin.request('room.alive').catch(() => undefined)
+  }
+  alive()
+  const timer = setInterval(alive, 1_000)
+  // Where timers are Node's (tests, `plugin check`), the timer alone must not keep the process up.
+  ;(timer as { unref?: () => void }).unref?.()
+  ctx.subscriptions.push({ dispose: () => clearInterval(timer) })
+}
+
 export function setup(ctx: PanelContext): void {
+  startAlive(ctx)
   waits.setup(contextFor(ctx, 'waits'))
   line.setup(contextFor(ctx, 'line'))
   agents.setup(contextFor(ctx, 'agents'))
