@@ -71,14 +71,18 @@ button { font: inherit; color: inherit; }
 .chip-fail rect { stroke: var(--amber); } .chip-fail text { fill: var(--amber) !important; }
 .pr-open rect, .pr-draft rect { stroke: var(--blue); }
 
-/* Wires: dashed; amber and blue flow, grey stands still. */
+/* Wires: dashed. Amber and blue move while new data arrives; grey never moves. They tick in
+   quarter-period steps (2.75 of the 11 dash period), at most twice a second, never smoothly: a
+   smooth dash-offset animation makes Chromium re-raster the SVG on every frame, about one core of
+   GPU process. Amber ticks every 0.5 s, blue every 0.75 s, so amber moves faster. A waiting card
+   glows still (its amber stroke, no animation). motion.js puts `still` on <body> after 30 s with
+   no change to the graph, and while the page is hidden: then every wire stands still. */
 .wire { fill: none; stroke-width: 2; stroke-dasharray: 6 5; stroke-linecap: round; }
-.wire.w-waiting { stroke: var(--amber); animation: flow 0.9s linear infinite; }
-.wire.w-active { stroke: var(--blue); animation: flow 1.6s linear infinite; }
+.wire.w-waiting { stroke: var(--amber); animation: flow 2s steps(4) infinite; }
+.wire.w-active { stroke: var(--blue); animation: flow 3s steps(4) infinite; }
 .wire.w-done { stroke: var(--grey); opacity: 0.7; }
 @keyframes flow { to { stroke-dashoffset: -11; } }
-.node.w-waiting .card { animation: glow 2s ease-in-out infinite; }
-@keyframes glow { 50% { stroke-opacity: 0.45; } }
+body.still .wire { animation-play-state: paused; }
 
 /* The OS asks for less motion: everything stands still (R5 AC). */
 @media (prefers-reduced-motion: reduce) {
