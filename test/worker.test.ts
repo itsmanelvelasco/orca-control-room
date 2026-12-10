@@ -54,15 +54,31 @@ async function start(storage: Record<string, any> = { 'waits.notified': [] }, se
   return { host, worker, settle, timers, soon, keys, later, done }
 }
 
-test('no panel open: no CLI call but the one `bot list` at start, the status bar included; agent events still count', async () => {
+test('no panel open: a check of bots, Runs, items and gates every 5 minutes, which notifies and counts; agent events count at once', async () => {
   const { host, worker, keys, soon, later, settle, done } = await start(undefined, undefined, false)
-  await later(10 * 60_000, false)
-  assert.deepEqual(keys, ['bot list'], 'cli.status at start only')
+  const count = (prefix: string) => keys.filter((k) => k.startsWith(prefix)).length
+  // The first check runs at the first tick; the next 5 minutes later.
+  await later(5_000, false)
+  assert.equal(count('bot item list'), 2, 'the 2 bots of the waits case')
+  assert.equal(count('orchestration gate-list'), 1)
+  assert.equal(count('orchestration run-list'), 1)
+  assert.equal(count('bot list'), 2, 'cli.status at start, and the check')
+  assert.equal(count('worktree ps'), 0, 'agent waits come from events')
+  assert.equal(count('orchestration task-list') + count('orchestration worker-list'), 2, 'only for the pending gate whose task was not read yet')
+  // What the check found reaches the status bar and the notifications (R9).
+  const bar = (host.callsOf('statusBar.update').at(-1) as any).text as string
+  assert.match(bar, /^\d+ waiting$/)
+  assert.ok(host.callsOf('notifications.show').length > 0)
+  await later(4 * 60_000 + 50_000, false)
+  assert.equal(count('bot item list'), 2, 'no read before 5 minutes')
+  await later(10_000, false)
+  assert.equal(count('bot item list'), 4, 'the check at 5 minutes')
+  const n = keys.length
   await worker.emit('agent.status.changed', { workspaceId: null, paneKey: 'pane-loose:1', terminalId: 'term_8e4f3fb7-bd76-4a6c-8e92-3f5e3a3a9d44', title: 'Loose agent', state: 'blocked', receivedAt: 1795400800000 })
   await settle()
-  assert.equal((host.callsOf('statusBar.update').at(-1) as any).text, '1 waiting', 'the event updates the count, no CLI call')
+  assert.equal((host.callsOf('statusBar.update').at(-1) as any).text, `${Number(bar.split(' ')[0]) + 1} waiting`, 'the event adds its wait at once, no CLI call')
   assert.equal(soon.length, 0, 'no `worktree ps` read after the event while no panel is open')
-  assert.deepEqual(keys, ['bot list'])
+  assert.equal(keys.length, n)
   await done()
 })
 

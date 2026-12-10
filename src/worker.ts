@@ -2,8 +2,9 @@
 // Slice 4: the Agents view. Funnel slice 2: the funnel, built from the Waits data.
 // - `cli.status`: the CLI path and one timed `bot list` (slice 1's live check).
 // - Waits on you (R4, R5, R9): reads every 30 s while a Control Room or Funnel graph panel is open
-//   (none open: no CLI call), applies each agent event, answers `waits.get`, posts `waits.changed`,
-//   opens a wait's place on `waits.open`, notifies new waits once, and keeps the status bar count.
+//   (none open: bot items and gates every 5 minutes), applies each agent event, answers
+//   `waits.get`, posts `waits.changed`, opens a wait's place on `waits.open`, notifies new waits
+//   once, and keeps the status bar count.
 // - The shipping line (R6): src/views/line.
 // - The Agents view (R7): src/views/agents, no CLI.
 // - The funnel: src/views/funnel, built from the Waits data.
@@ -15,7 +16,7 @@ import { createHostCliRunner } from './cli/index.ts'
 import type { CliRequest } from './cli/commands.ts'
 import { parseBotList, type AgentStatusEvent } from './model/index.ts'
 import { createNotifier, NOTIFIED_KEY, NOTIFY_SETTING, STATUS_ITEM, statusBarOf } from './notify.ts'
-import { AGENT_READ_GAP_MS, createWaitsRefresher, ITEMS_EVERY, PASS_MS, type WaitsSnapshot } from './views/waits/refresh.ts'
+import { AGENT_READ_GAP_MS, CHECK_MS, createWaitsRefresher, ITEMS_EVERY, PASS_MS, type WaitsSnapshot } from './views/waits/refresh.ts'
 import { createWatch } from './watch.ts'
 import { registerLine } from './views/line/worker.ts'
 import { registerAgents } from './views/agents/worker.ts'
@@ -134,12 +135,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   })
 
-  // Each CLI call starts a new orca.exe (about 0.8 CPU-s on Windows), so the loops run only while a
+  // Each CLI call starts a new orca.exe (about 0.8 CPU-s on Windows), so the loops run while a
   // Control Room or Funnel graph panel is open (src/watch.ts), and slowly: one pass every 30 s
   // reads `worktree ps` and the gates; every 2nd pass (60 s) also the bot items, bots, Runs, tasks
-  // and workers. A panel that opens gets one full pass at once. With no panel open no loop runs,
-  // the status bar item included: agent events still update the waits, with no CLI call. A loop
-  // never starts while its last pass runs (R5: the agent loop never waits on slow item calls).
+  // and workers. A panel that opens gets one full pass at once. With no panel open, one check every
+  // 5 minutes reads bots, Runs, bot items and gates (R9: a new question or gate still notifies and
+  // the status bar count stays right); agent events update the waits at once, with no CLI call. A
+  // loop never starts while its last pass runs (R5: the agent loop never waits on slow item calls).
   const log = (e: unknown): void => orca.log(`waits cycle failed: ${String((e as Error)?.message ?? e).slice(0, 200)}`)
   let agentRun: Promise<void> | null = null
   let lastAgentRead = -Infinity
@@ -173,8 +175,19 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
   let passes = 0
   let lastPass = -Infinity
+  /** When the no-panel check last ran (a pass counts: it read more). The first runs at start. */
+  let lastCheck = -Infinity
+  let checkRun: Promise<void> | null = null
+  const check = (): void => {
+    lastCheck = runtime.now()
+    if (checkRun || itemRun) return
+    checkRun = refresher.checkCycle().catch(log).finally(() => {
+      checkRun = null
+    })
+  }
   const pass = (): void => {
     lastPass = runtime.now()
+    lastCheck = lastPass
     const items = passes % ITEMS_EVERY === 0
     passes++
     void agentCycle()
@@ -193,7 +206,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return { open: true }
   })
   const timer = runtime.setInterval(() => {
-    if (watch.open() && runtime.now() - lastPass >= PASS_MS) pass()
+    if (watch.open()) {
+      if (runtime.now() - lastPass >= PASS_MS) pass()
+    } else if (runtime.now() - lastCheck >= CHECK_MS) check()
   }, TICK_MS)
   // After an agent event: update at once from the event (no CLI call), and while a panel is open
   // read `worktree ps` soon after. An agent that now waits or is blocked may be at a trust prompt,

@@ -135,7 +135,10 @@ test('polling rate: CLI calls per minute, per open panel (10 bots, 2.5 s a call)
   // On v0.2.0 (main, 6973af7) the same test gave 45/min with no panel open (the status bar item
   // kept polling), 45 with the Control Room open, 66.8 on its Shipping line tab and 89.8 with the
   // Funnel tab or the graph panel open.
-  assert.equal(out['no panel open'].total, 0, 'no panel open: no CLI call at all')
+  // No panel open: one check every 5 minutes (bots, Runs, 10 bots' items, 2 Runs' gates: 14 calls).
+  const idle = out['no panel open']
+  assert.ok(idle.perMinute >= 2 && idle.perMinute <= 3, `no panel open: ${idle.perMinute}/min`)
+  assert.equal(idle.byCommand['worktree ps --agent-wait'] ?? 0, 0, 'no panel open: agent waits come from events')
   for (const tab of ['Waits', 'Agents']) assert.ok(out[`Control Room, ${tab} tab`].perMinute <= 22, `${tab} tab: ${out[`Control Room, ${tab} tab`].perMinute}/min`)
   assert.ok(out['Control Room, Shipping line tab'].perMinute <= 45)
   assert.ok(out['Control Room, Funnel tab'].perMinute <= 53)

@@ -1,5 +1,5 @@
 // R9: keeps the waits current, in loops that never wait on each other. The worker (src/worker.ts)
-// runs them only while a panel is open, one pass every 30 s:
+// runs them while a panel is open, one pass every 30 s:
 // - the agent loop (`agentCycle`): `worktree ps` only (agent states and trust reasons), each pass
 //   and 0.5 s after an event that says an agent waits or is blocked (other events: at most every
 //   10 s), so a trust prompt gets its label within 10 s;
@@ -8,6 +8,9 @@
 //   lists those depend on (bots, Runs, and the tasks and workers of each Run).
 // The CLI has no read for all bots at once (`bot item list` needs `--bot`), so items stay one call
 // per bot: reading them every 60 s, not every 4 s, keeps the call count down.
+// With no panel open, the check loop (`checkCycle`) runs every 5 minutes: bots, Runs, bot items
+// and gates, so a new question or gate still notifies and the status bar count stays right (about
+// 2.8 calls a minute with 10 bots and 2 Runs). Agent waits come from agent events, with no call.
 // Calls of one kind never overlap: each command name is a lane, a lane runs its calls one after
 // another, and a cycle skips a lane that is still busy. A failed call keeps the last good data of
 // that source.
@@ -25,6 +28,8 @@ import { clean, MAX } from './text.ts'
 export const PASS_MS = 30_000
 /** Every 2nd pass (60 s) also reads bot items, bots, Runs, tasks and workers. */
 export const ITEMS_EVERY = 2
+/** With no panel open: a check of bots, Runs, bot items and gates this often (R9: new waits still notify). */
+export const CHECK_MS = 5 * 60_000
 /** After an agent event that is not a wait, `worktree ps` is read again at most this often. A wait reads in 0.5 s (R5). */
 export const AGENT_READ_GAP_MS = 10_000
 /** Backoff after the CLI is missing or answers runtime_unavailable (PRD 5): 4, 8, 16 ... 60 s, once per failed cycle. */
@@ -79,6 +84,8 @@ export type WaitsRefresher = {
   itemCycle(slow: boolean): Promise<void>
   /** The gates of each live Run only. Before the first item pass, that full pass instead. */
   gateCycle(): Promise<void>
+  /** The no-panel check: bots, Runs, bot items and gates; no tasks, workers or `worktree ps`. */
+  checkCycle(): Promise<void>
   /** An `agent.status.changed` payload: updates the list at once, no CLI call. */
   onAgentEvent(e: AgentStatusEvent): void
   snapshot(): WaitsSnapshot
@@ -196,7 +203,8 @@ export function createWaitsRefresher(deps: { run: RunCli; now?: () => number; on
     if (r !== null) workers.set(run, parseWorkerList(r))
   }
 
-  const slowLanes = async (pass: Pass): Promise<void> => {
+  /** Bots and Runs, then (with `details`) the tasks and workers of each live Run. */
+  const slowLanes = async (pass: Pass, details = true): Promise<void> => {
     await Promise.all([
       lane('bot list', async () => {
         const r = await call({ command: 'bot list' }, pass)
@@ -217,7 +225,7 @@ export function createWaitsRefresher(deps: { run: RunCli; now?: () => number; on
         }
       })
     ])
-    if (pass.backoff) return
+    if (pass.backoff || !details) return
     await Promise.all([
       lane('orchestration task-list', async () => {
         for (const run of liveRuns()) await readTasks(run.id, pass)
@@ -363,6 +371,19 @@ export function createWaitsRefresher(deps: { run: RunCli; now?: () => number; on
     if (!pass.failed) saveSeen()
   }
 
+  const checkCycle = async (): Promise<void> => {
+    if (now() < backoffUntil) return
+    await loadSeen()
+    const pass: Pass = { failed: false, backoff: false, answered: false }
+    itemsStarted = true
+    // A gate on a task not read yet reads that Run's tasks and workers first (the gate lane).
+    await slowLanes(pass, false)
+    if (!pass.backoff) await itemLanes(pass)
+    itemsClean = !pass.failed
+    finish(pass)
+    if (!pass.failed) saveSeen()
+  }
+
   return {
     async cycle(slow) {
       await Promise.all([agentCycle(), itemCycle(slow)])
@@ -370,6 +391,7 @@ export function createWaitsRefresher(deps: { run: RunCli; now?: () => number; on
     agentCycle,
     itemCycle,
     gateCycle,
+    checkCycle,
     onAgentEvent(e) {
       // A payload with no pane key is dropped: keyed by `undefined`, every such event would be one agent.
       if (!isAgentEvent(e)) return

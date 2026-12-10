@@ -36,7 +36,7 @@ The Funnel tab and the Funnel graph read only while you see them: the bot work l
 
 A status bar item counts the waits. Each new wait shows one desktop notification, never twice. You can turn notifications off in the plugin's settings.
 
-**When Control Room reads.** Each CLI call starts a new Orca process (about 0.8 CPU-seconds on Windows), so Control Room calls the CLI only while the Control Room panel or the Funnel graph panel is open and visible. Then it reads agents and gates every 30 s, and bot items, bots and Runs every 60 s. The CLI has no read for all bots at once, so that is one call per bot. With no panel open it makes no CLI call: the status bar count and notifications then change only from agent events, and the rest catches up the moment you open a panel.
+**When Control Room reads.** Each CLI call starts a new Orca process (about 0.8 CPU-seconds on Windows), so Control Room reads often only while the Control Room panel or the Funnel graph panel is open and visible. Then it reads agents and gates every 30 s, and bot items, bots and Runs every 60 s. The CLI has no read for all bots at once, so that is one call per bot. With no panel open it checks bots, Runs, bot items and gates every 5 minutes (about 3 calls a minute with 10 bots), so a new question or gate still notifies and the status bar count stays right. Agent waits come from agent events at once, with no call. The rest catches up the moment you open a panel.
 
 ## Install
 
