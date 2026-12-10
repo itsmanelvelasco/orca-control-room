@@ -8,6 +8,8 @@ import { emptyFunnel } from '../src/views/funnel/refresh.ts'
 import { buildGraph, COLUMN_CAP, initialOf, strongest, wireOf, wirePath, type Graph } from '../src/views/graph/model.ts'
 // @ts-ignore: plain JS module of the page, loaded by the frame as it is.
 import * as draw from '../src/views/graph/page/draw.js'
+// @ts-ignore: plain JS module of the page, loaded by the frame as it is.
+import { createMotion, IDLE_MS } from '../src/views/graph/page/motion.js'
 import { parseBotItemList } from '../src/model/index.ts'
 import { fixture } from './helpers.ts'
 
@@ -252,18 +254,67 @@ test('R5 AC: the legend names the three wire kinds; the CSS stops every animatio
     const sel = m[1].trim()
     assert.ok(/\.wire|\.node[^,]*\.card/.test(sel), `animated selector not covered: ${sel}`)
   }
+  // GPU: no smooth endless animation (each frame re-rasters the SVG). An endless one ticks with
+  // steps(), at most 2 times a second, and `still` pauses every wire.
+  for (const [, sel, body] of rules.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    const a = /\banimation:\s*([^;]+);/.exec(body)?.[1]
+    if (!a || !/\binfinite\b/.test(a)) continue
+    const steps = /\bsteps\((\d+)/.exec(a)
+    assert.ok(steps, `smooth endless animation on ${sel.trim()}: ${a}`)
+    const secs = Number(/([\d.]+)s\b/.exec(a)?.[1])
+    assert.ok(Number(steps[1]) / secs <= 2, `${sel.trim()} ticks more than 2 times a second: ${a}`)
+  }
+  assert.doesNotMatch(css, /@keyframes glow/, 'a waiting card glows still')
+  assert.match(css, /body\.still \.wire \{[^}]*animation-play-state:\s*paused/)
   // Both themes define the wire colours.
   assert.match(css, /html\.dark \{[^}]*--amber:/)
   assert.match(css, /:root \{[^}]*--amber:/)
 })
 
 test('rules: the page makes no network call and touches no Node, file or storage API', () => {
-  for (const f of ['src/views/graph/page/page.js', 'src/views/graph/page/draw.js', 'src/views/graph/page/index.html']) {
+  for (const f of ['src/views/graph/page/page.js', 'src/views/graph/page/draw.js', 'src/views/graph/page/motion.js', 'src/views/graph/page/index.html']) {
     const text = read(f).replace(/\/\/.*$/gm, '')
     assert.doesNotMatch(text, /\bfetch\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon|\brequire\(|\bprocess\.|node:|import\(/, f)
     assert.doesNotMatch(text, /https?:\/\/(?!github\.com\\\/|www\.w3\.org\/2000\/svg)/, `${f}: no outside URL`)
   }
   const html = read('src/views/graph/page/index.html')
-  assert.doesNotMatch(html, /<script(?![^>]*type="module" src="\.\/page\.js")/, 'one module script, no inline script')
+  assert.doesNotMatch(html, /<script(?![^>]*type="module" src="\.\/(page|motion)\.js")/, 'our module scripts only, no inline script')
   assert.doesNotMatch(html, /\son[a-z]+=/i, 'no inline handlers')
+})
+
+test('GPU: the wires go still 30 s after the graph last changed, and while the page is hidden', () => {
+  let clock = 0
+  let still: boolean | null = null
+  let ids = 0
+  const due: { at: number; f: () => void; id: number }[] = []
+  const timers = {
+    set: (f: () => void, ms: number) => { due.push({ at: clock + ms, f, id: ++ids }); return ids },
+    clear: (id: number) => { const i = due.findIndex((t) => t.id === id); if (i >= 0) due.splice(i, 1) }
+  }
+  const pass = (ms: number) => {
+    clock += ms
+    for (const t of due.filter((x) => x.at <= clock)) { due.splice(due.indexOf(t), 1); t.f() }
+  }
+  assert.equal(IDLE_MS, 30_000)
+  const m = createMotion((s: boolean) => { still = s }, timers)
+  m.changed()
+  assert.equal(still, false, 'a new graph moves')
+  pass(IDLE_MS - 1)
+  assert.equal(still, false)
+  pass(1)
+  assert.equal(still, true, 'still after 30 s with no change')
+  m.changed()
+  assert.equal(still, false, 'a change moves again')
+  pass(20_000)
+  m.changed()
+  pass(20_000)
+  assert.equal(still, false, 'each change starts the 30 s again')
+  m.setHidden(true)
+  assert.equal(still, true, 'still while hidden')
+  m.setHidden(false)
+  assert.equal(still, false, 'moves again on show, inside the 30 s')
+  pass(10_000)
+  m.setHidden(true)
+  m.setHidden(false)
+  assert.equal(still, true, 'stays still on show after 30 s with no change')
 })
