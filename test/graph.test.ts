@@ -261,6 +261,8 @@ test('R5 AC: the legend names the three wire kinds; the CSS stops every animatio
     if (!a || !/\binfinite\b/.test(a)) continue
     const steps = /\bsteps\((\d+)/.exec(a)
     assert.ok(steps, `smooth endless animation on ${sel.trim()}: ${a}`)
+    // Fewer than 3 steps per dash period flips the pattern in place: it blinks, with no direction.
+    assert.ok(Number(steps[1]) >= 3, `${sel.trim()} blinks instead of flowing: ${a}`)
     const secs = Number(/([\d.]+)s\b/.exec(a)?.[1])
     assert.ok(Number(steps[1]) / secs <= 2, `${sel.trim()} ticks more than 2 times a second: ${a}`)
   }
